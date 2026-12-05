@@ -22,6 +22,69 @@ local function num(v, d)
     return d or 0
 end
 
+-- Resolve a stable network/object id for any vehicle or implement object.
+local function objectId(obj)
+    if type(obj) ~= "table" then return nil end
+    local id = nil
+    local networkUtil = _G.NetworkUtil
+    if type(networkUtil) ~= "table" then networkUtil = rawget(getfenv(0), "NetworkUtil") end
+    if type(networkUtil) == "table" and type(networkUtil.getObjectId) == "function" then
+        id = networkUtil.getObjectId(obj)
+    end
+    if type(id) ~= "number" then id = tonumber(obj.id) end
+    if type(id) ~= "number" and type(obj.idFull) == "string" then
+        local first = tostring(obj.idFull):match("^(%d+)")
+        id = tonumber(first)
+    end
+    if type(id) ~= "number" and type(obj.getId) == "function" then id = tonumber(obj:getId()) end
+    if type(id) ~= "number" and type(obj.getRootVehicle) == "function" then
+        local root = obj:getRootVehicle()
+        if type(root) == "table" then
+            if type(root.getId) == "function" then id = tonumber(root:getId()) end
+            if type(id) ~= "number" and type(networkUtil) == "table" and type(networkUtil.getObjectId) == "function" then
+                id = networkUtil.getObjectId(root)
+            end
+        end
+    end
+    if type(id) == "number" and id == id and id ~= HUGE and id ~= -HUGE then
+        return math.floor(id + 0.5)
+    end
+    return nil
+end
+
+-- Resolve a readable object type for implements across base game and modded tools.
+local function objectType(obj)
+    if type(obj) ~= "table" then return "unknown" end
+
+    local function pick(v)
+        if type(v) ~= "string" then return nil end
+        local s = v:gsub("^%s+", ""):gsub("%s+$", "")
+        if s == "" or s == "?" then return nil end
+        return s
+    end
+
+    local t = pick(obj.typeName)
+    if t ~= nil then return t end
+
+    pcall(function()
+        if type(obj.getVehicleType) == "function" then
+            local vt = obj:getVehicleType()
+            if type(vt) == "table" then
+                t = pick(vt.typeName) or pick(vt.name)
+            end
+        end
+    end)
+    if t ~= nil then return t end
+
+    t = pick(obj.typeDesc) or pick(obj.className)
+    if t ~= nil then return t end
+
+    local cat = FarmHandCollectors.storeCategory(obj)
+    if cat ~= nil and cat ~= "" then return cat end
+
+    return "unknown"
+end
+
 --- Say ONCE, at 4 Hz, whether an optional part of the frame made it in.
 --
 -- The collector runs inside pcall so a throw costs a field and no message. That
@@ -217,6 +280,11 @@ function FarmHandCollectors.activeVehicle()
     addS("name", baseName)
     if worker ~= nil then addS("worker", worker) end
 
+    pcall(function()
+        local id = objectId(v)
+        if id ~= nil then add("id", tostring(id)) end
+    end)
+
     local cat = FarmHandCollectors.storeCategory(v)
     if cat ~= nil then
         addS("category", cat)
@@ -296,17 +364,19 @@ function FarmHandCollectors.activeVehicle()
         for _, imp in ipairs(imps) do
             local o = imp.object
             if o ~= nil then
-                local iName, iType, lowered, on = "?", "?", "null", "null"
+                local iName, iType, lowered, on = "?", "unknown", "null", "null"
                 pcall(function() iName = o:getFullName() end)
-                pcall(function() if o.typeName ~= nil then iType = o.typeName end end)
+                pcall(function() iType = objectType(o) end)
                 pcall(function() if type(o.getIsLowered) == "function" then lowered = tostring(o:getIsLowered() == true) end end)
                 pcall(function() if type(o.getIsTurnedOn) == "function" then on = tostring(o:getIsTurnedOn() == true) end end)
+                local iid = objectId(o)
+                local iidJson = iid ~= nil and tostring(iid) or "null"
                 -- Store category as well as typeName: the profile decides FIELD
                 -- vs DRIVE from what is hitched, and typeName is not trustworthy
                 -- for class (it calls wheel loaders "tractor").
                 local iCat = FarmHandCollectors.storeCategory(o) or ""
-                out[#out + 1] = string.format('{"name":"%s","type":"%s","category":"%s","lowered":%s,"on":%s,"fills":%s}',
-                    esc(iName), esc(iType), esc(iCat), lowered, on, fillsJson(o))
+                out[#out + 1] = string.format('{"id":%s,"name":"%s","type":"%s","category":"%s","lowered":%s,"on":%s,"fills":%s}',
+                    iidJson, esc(iName), esc(iType), esc(iCat), lowered, on, fillsJson(o))
             end
         end
         p[#p + 1] = '"implements":[' .. table.concat(out, ",") .. "]"
@@ -316,6 +386,14 @@ function FarmHandCollectors.activeVehicle()
         add("isCombine", tostring(v.spec_combine ~= nil))
         add("isWoodHarvester", tostring(v.spec_woodHarvester ~= nil))
         add("hasPipe", tostring(v.spec_pipe ~= nil))
+    end)
+
+    pcall(function()
+        local powerKw = FarmHandCollectors.vehiclePowerKw(v)
+        if powerKw ~= nil then
+            add("powerKw", string.format("%.1f", num(powerKw)))
+            add("powerHp", string.format("%.1f", num(powerKw * 1.36)))
+        end
     end)
 
     return "{" .. table.concat(p, ",") .. "}"
@@ -420,8 +498,8 @@ function FarmHandCollectors.fleet(farmId, limit)
                     -- The same id resolves back via NetworkUtil.getObject, the
                     -- pattern already used for AI-worker vehicle names.
                     pcall(function()
-                        local id = NetworkUtil.getObjectId(v)
-                        if id ~= nil then bits[#bits + 1] = string.format('"id":%d', num(id)) end
+                        local id = objectId(v)
+                        if id ~= nil then bits[#bits + 1] = string.format('"id":%d', id) end
                     end)
                     -- tool = attachable with no capacity (plough, mower). It has
                     -- no fuel and no load, so only its WEAR is worth reporting.
@@ -433,6 +511,15 @@ function FarmHandCollectors.fleet(farmId, limit)
                     if category ~= "" then bits[#bits + 1] = string.format('"category":"%s"', esc(category)) end
                     pcall(function() bits[#bits + 1] = string.format('"motorOn":%s', tostring(v:getIsMotorStarted() == true)) end)
                     pcall(function() bits[#bits + 1] = string.format('"aiActive":%s', tostring(v:getIsAIActive() == true)) end)
+                    pcall(function()
+                        if drivable then
+                            local powerKw = FarmHandCollectors.vehiclePowerKw(v)
+                            if powerKw ~= nil then
+                                bits[#bits + 1] = string.format('"powerKw":%.1f', num(powerKw))
+                                bits[#bits + 1] = string.format('"powerHp":%.1f', num(powerKw * 1.36))
+                            end
+                        end
+                    end)
                     -- damage feeds the PROACTIVE warning: catch a machine before it
                     -- strands an AI worker mid-job, which is the real pain point
                     pcall(function()
@@ -1060,7 +1147,6 @@ function FarmHandCollectors.world(farmId)
     -- cannot do anything - the complaint that started this ("Use doesnt do
     -- anything"). A key that is absent from the dump simply does not dim: an
     -- unknown must never grey out something that works.
-    --
     -- Lives in WORLD, not vehicle state, because the player has hands whether or
     -- not they are in a cab, and vehicle state is null on foot.
     pcall(function()
@@ -1134,5 +1220,72 @@ function FarmHandCollectors.world(farmId)
         end
         reading("temp", "getCurrentTemperature", function(v) return string.format("%.1f", num(v)) end)
     end
+
     return "{" .. table.concat(p, ",") .. "}"
 end
+
+--- Rated vehicle power in kW.
+-- FS25 exposes it in several places depending on vehicle/mod:
+-- 1. motorized.spec motor configs (forward/reverse motorConfigurations)
+-- 2. spec_motorized motorizedMotorConfigurations
+-- 3. store item specs (power)
+-- 4. XML motorized configuration fallbacks guarded below.
+local function vehiclePowerKw(v)
+    if type(v) ~= "table" then return nil end
+
+    local value = nil
+
+    pcall(function()
+        local sm = v.spec_motorized
+        if type(sm) ~= "table" then return end
+
+        if type(sm.motorizedMotorConfigurations) == "table" then
+            for _, config in pairs(sm.motorizedMotorConfigurations) do
+                if type(config) == "table" then
+                    value = tonumber(config.motorPower)
+                        or tonumber(config.maxPower)
+                        or tonumber(config.peakPower)
+                        or tonumber(config.power)
+                    if value ~= nil then return end
+                end
+            end
+        end
+
+        if type(sm.motorConfiguration) == "table" then
+            value = tonumber(sm.motorConfiguration.motorPower)
+                or tonumber(sm.motorConfiguration.maxPower)
+                or tonumber(sm.motorConfiguration.power)
+        end
+    end)
+
+    if value == nil then pcall(function()
+        if g_storeManager ~= nil and type(v.configFileName) == "string" then
+            local item = g_storeManager:getItemByXMLFilename(v.configFileName)
+            if type(item) == "table" then
+                value = tonumber(item.specs and item.specs.power)
+                    or tonumber(item.power)
+                    or tonumber(item.maxPower)
+            end
+        end
+    end) end
+
+    if value == nil then pcall(function()
+        local configs = v.motorizedMotorConfigurations
+        if type(configs) == "table" then
+            for _, config in pairs(configs) do
+                value = tonumber(config.motorPower)
+                    or tonumber(config.maxPower)
+                    or tonumber(config.peakPower)
+                    or tonumber(config.power)
+                if value ~= nil then return end
+            end
+        end
+    end) end
+
+    if type(value) == "number" and value == value and value ~= HUGE and value ~= -HUGE and value > 0 then
+        return value
+    end
+    return nil
+end
+
+FarmHandCollectors.vehiclePowerKw = vehiclePowerKw

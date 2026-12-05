@@ -1063,7 +1063,7 @@ local function selectPriceRow(page, wanted)
                     -- selected (the station panel showed it) but off screen
                     -- (in-game, 22 Oct). It does ask for a scroll, but a SMOOTH one
                     -- that never moved the view in game, so the scroll is made
-                    -- directly over the next frames, after the page has laid
+                    -- directly over the next few frames, after the page has laid
                     -- itself out (see updatePulses).
                     if type(list.makeCellVisible) == "function" then
                         pendingScroll = { list = list, s = s, i = i, frames = 10, first = true }
@@ -1173,8 +1173,8 @@ local function findProductionPoint(name)
 end
 
 local function openProductionPage(name)
-    -- No name (or an unresolvable one): fall back to the plain page open, which
-    -- is still the right screen, just not focused.
+    -- No name (or an unresolvable one): fall back to the plain page open, which is
+    -- still the right screen, just not focused.
     local pp = findProductionPoint(name)
     if pp == nil then
         if name ~= nil and name ~= "" then log("openProduction: '%s' is not one of our production points", tostring(name)) end
@@ -1467,6 +1467,128 @@ local function enterVehicle(_, _, arg)
     return true
 end
 
+local function adStateModule(v)
+    local sm = nil
+    pcall(function() sm = v.ad ~= nil and v.ad.stateModule or nil end)
+    if type(sm) ~= "table" then return nil end
+    return sm
+end
+
+local function adIsActive(v, sm)
+    local active = false
+    pcall(function()
+        local m = sm or adStateModule(v)
+        if m ~= nil and type(m.isActive) == "function" then
+            active = m:isActive() == true
+        end
+    end)
+    return active
+end
+
+local function adTry(sm, names, value)
+    for _, name in ipairs(names) do
+        local fn = sm[name]
+        if type(fn) == "function" then
+            local ok = false
+            if value == nil then ok = pcall(fn, sm) else ok = pcall(fn, sm, value) end
+            if ok then return true, name end
+        end
+    end
+    return false, nil
+end
+
+local function autodriveSetTarget(v, value, arg)
+    local sm = adStateModule(v)
+    if sm == nil then return false, "Not available" end
+    local target = arg or value
+    if target == nil or target == "" then return false, "Not found" end
+
+    local id = tonumber(target)
+    local ok, method = false, nil
+    if id ~= nil then
+        ok, method = adTry(sm, { "setFirstMarkerByWayPointId", "setFirstMarker", "setTargetById" }, id)
+    else
+        ok, method = adTry(sm, { "setFirstMarkerByName", "setTargetByName", "setDestinationByName" }, tostring(target))
+    end
+    if not ok then return false, "Not available" end
+    return true
+end
+
+local function autodriveSetUnloadTarget(v, value, arg)
+    local sm = adStateModule(v)
+    if sm == nil then return false, "Not available" end
+    local target = arg or value
+    if target == nil or target == "" then return false, "Not found" end
+
+    local id = tonumber(target)
+    local ok, method = false, nil
+    if id ~= nil then
+        ok, method = adTry(sm, { "setSecondMarkerByWayPointId", "setSecondMarker", "setDestinationById" }, id)
+    else
+        ok, method = adTry(sm, { "setSecondMarkerByName", "setDestinationByName" }, tostring(target))
+    end
+    if not ok then return false, "Not available" end
+    return true
+end
+
+local function autodriveSetFillType(v, value, arg)
+    local sm = adStateModule(v)
+    if sm == nil then return false, "Not available" end
+    local raw = arg or value
+    if raw == nil or raw == "" then return false, "Fill type not found" end
+
+    local fillIndex = tonumber(raw)
+    if fillIndex == nil then
+        pcall(function() fillIndex = g_fillTypeManager:getFillTypeIndexByName(tostring(raw):upper()) end)
+    end
+    if fillIndex == nil then return false, "Fill type not found" end
+
+    local ok = adTry(sm, { "setFillType" }, fillIndex)
+    if not ok then return false, "Not available" end
+    return true
+end
+
+local function autodriveSetMode(v, value, arg)
+    local sm = adStateModule(v)
+    if sm == nil then return false, "Not available" end
+    local raw = arg or value
+    if raw == nil or raw == "" then return false, "Mode required" end
+
+    local key = tostring(raw):lower():gsub("[-_ ]", "")
+    local constants = type(_G.AutoDrive) == "table" and _G.AutoDrive or nil
+    local modeValue = nil
+    if constants ~= nil then
+        if key == "drivetarget" or key == "driveto" or key == "goto" or key == "jedocile" then modeValue = constants.MODE_DRIVETO
+        elseif key == "unload" or key == "deliver" or key == "vykladej" then modeValue = constants.MODE_UNLOAD
+        elseif key == "load" or key == "loadandgo" or key == "nakladka" then modeValue = constants.MODE_LOAD
+        elseif key == "deliverto" then modeValue = constants.MODE_DELIVERTO
+        elseif key == "combine" or key == "combineunloader" or key == "kombajn" then modeValue = constants.MODE_COMBINE
+        end
+    end
+
+    local ok, method = false, nil
+    if modeValue ~= nil then ok, method = adTry(sm, { "setMode" }, modeValue) end
+    if not ok then ok, method = adTry(sm, { "setModeByName", "setDriverModeByName", "setADModeByName", "setModeName" }, tostring(raw)) end
+    if not ok then return false, "Not available" end
+    return true
+end
+
+local function autodriveStart(v)
+    local sm = adStateModule(v)
+    if sm == nil then return false, "Not available" end
+    if adIsActive(v, sm) then return true end
+
+    local ok, method = adTry(sm, { "startAutoDrive", "start", "startDriving", "enableAutoDrive" }, nil)
+    if not ok then ok, method = adTry(sm, { "setActive" }, true) end
+    if not ok then
+        pcall(function()
+            if type(v.toggleAIVehicle) == "function" then ok = pcall(v.toggleAIVehicle, v) method = "toggleAIVehicle" end
+        end)
+    end
+    if not ok then return false, "Not available" end
+    return true
+end
+
 -- Handlers: each returns true on success. Direct-first, action fallback.
 local HANDLERS = {
     -- ENGINE (mouse-only in vanilla; direct call makes it possible)
@@ -1707,1180 +1829,189 @@ local HANDLERS = {
 
     -- AI / GPS  (TOGGLE_AI is tap/hold -> needs the release, or it opens the menu)
     aiToggle = function(v) return raiseAction(v, "TOGGLE_AI", true) end,
-    steeringToggle = function(v)
-        if v.setAIAutomaticSteeringEnabled and v.getAIAutomaticSteeringEnabled then
-            local before = v:getAIAutomaticSteeringEnabled()
-            v:setAIAutomaticSteeringEnabled(not before)
-            if v:getAIAutomaticSteeringEnabled() ~= before then return true end
-        end
-        return raiseAction(v, "TOGGLE_AI_STEERING")
+    courseplayStartAtEnd = function(v, value, arg)
+        local raw = arg or value
+        local enabled = false
+        if type(raw) == "boolean" then enabled = raw
+        elseif tonumber(raw) ~= nil then enabled = tonumber(raw) ~= 0
+        elseif type(raw) == "string" then enabled = raw:lower():match("true|yes|1|on") ~= nil end
+        v.courseplayStartAtEnd = enabled
+        return true
     end,
-    steeringLines = function(v) return raiseAction(v, "TOGGLE_AI_STEERING_LINES") end,
-    -- Flip between AI Worker and Steering Assist.
-    --
-    -- FS exposes getAIModeSelection / setAIModeSelection and AIModeSelection
-    -- reports NUM_MODES = 2, with the selection observed as 1 and 2 (4 Aug). With
-    -- exactly two modes a FLIP needs no knowledge of which number is which, so
-    -- there is nothing here to guess wrong - the one thing that could have put a
-    -- player in the wrong mode is simply not part of the logic.
-    --
-    -- Guarded to the observed range: if a future FS adds a third mode, wrapping
-    -- through NUM_MODES keeps working rather than sticking at 2.
-    aiModeToggle = function(v)
-        local ok = false
+    cpSetRoute = function(v, value, arg)
+        local name = arg
+        if name == nil or name == "" then name = value end
+        if type(name) ~= "string" or name == "" then return false, "Route name required" end
+
+        local loaded = false
         pcall(function()
-            if type(v.getAIModeSelection) ~= "function" or type(v.setAIModeSelection) ~= "function" then return end
-            local cur = tonumber(v:getAIModeSelection()) or 1
-            local n = 2
+            local cp = _G.g_Courseplay
+            if type(cp) ~= "table" then cp = _G.Courseplay end
+            local storage = type(cp) == "table" and cp.courseStorage or nil
+            if type(storage) ~= "table" then return end
+
+            local root = nil
             pcall(function()
-                if type(AIModeSelection) == "table" and tonumber(AIModeSelection.NUM_MODES) then
-                    n = tonumber(AIModeSelection.NUM_MODES)
+                if type(storage.getRootDirectory) == "function" then root = storage:getRootDirectory()
+                elseif type(storage.rootDirectory) == "table" then root = storage.rootDirectory end
+            end)
+
+            local singleplayer = nil
+            pcall(function()
+                if type(root) == "table" and type(root.getDirectories) == "function" then
+                    for _, dir in ipairs(root:getDirectories() or {}) do
+                        local dirName = nil
+                        pcall(function() dirName = dir:getName() end)
+                        if dirName == "Singleplayer" then singleplayer = dir; break end
+                    end
                 end
             end)
-            if n < 2 then n = 2 end
-            local nextMode = cur % n + 1
-            v:setAIModeSelection(nextMode)
-            -- No action fallback exists for this one, so the read-back only makes
-            -- the log honest rather than unlocking a second path. Still worth it:
-            -- "command ok" on a mode that never changed is how the other five hid.
-            local after = tonumber(v:getAIModeSelection())
-            log("AIMODE %s -> %s (of %s), now %s", tostring(cur), tostring(nextMode), tostring(n), tostring(after))
-            ok = (after ~= cur)
-        end)
-        return ok
-    end,
 
-    -- MISC
-    honk = function(v) return raiseAction(v, "HONK") end,
-    camSwitch = function(v) return raiseAction(v, "CAMERA_SWITCH") end,
-
-    --- Jump straight to camera N instead of cycling to it. Cycling is fine with
-    --- three cameras and useless with seven, and a Stream Deck key's whole appeal
-    --- is going directly to the view you want.
-    --- Indices are 1-based, matching the order the vehicle declares them.
-    camIndex = function(v, value)
-        local idx = math.floor(tonumber(value) or 1)
-        if idx < 1 then idx = 1 end
-        local ok = false
-        pcall(function()
-            local se = v.spec_enterable
-            local cams = se ~= nil and se.cameras or nil
-            if cams == nil or #cams == 0 then return end
-            -- Clamp rather than fail: a profile shipped for a 4-camera tractor
-            -- should still do something sensible on a 2-camera one.
-            if idx > #cams then idx = #cams end
-            if type(v.setActiveCameraIndex) == "function" then
-                v:setActiveCameraIndex(idx)
-                ok = true
-            end
-        end)
-        return ok
-    end,
-
-    --- Analog joint control for loaders, cranes and excavators.
-    --- value = signed dial ticks, arg = the axis action name.
-    axis = function(v, value, arg)
-        local actionName = tostring(arg or "")
-        -- Say WHY, always. A silent false here cost a test cycle: the plugin was
-        -- dropping the arg on the floor and the log only said "no effect".
-        if actionName == "" then
-            log("axis: no joint given (plugin sent value=%s arg=%s)", tostring(value), tostring(arg))
-            return false
-        end
-        if InputAction == nil then log("axis: InputAction unavailable") return false end
-        local ticks = tonumber(value) or 0
-        if ticks == 0 then log("axis '%s': zero ticks, nothing to do", actionName) return false end
-
-        -- A slot name ("arm") expands to the candidates that could drive it; a
-        -- raw AXIS_* name is honoured as-is so an unusual machine can still be
-        -- targeted exactly.
-        local slot = AXIS_SLOTS[actionName:lower()]
-        local names = slot ~= nil and slot.names or { actionName }
-        local kind = slot ~= nil and slot.kind or nil
-        local ord = slot ~= nil and slot.ord or 1
-
-        -- The joint can live on the ATTACHED loader rather than the tractor, so
-        -- search the implements too (the lesson from lower/raise).
-        --
-        -- Prefer the moving tool: it is matched on what the tool itself
-        -- declares, so it works the same on every machine. The registered input
-        -- event is the fallback.
-        local obj, event, tool, resolved = nil, nil, nil, nil
-        for _, cand in ipairs(candidates(v)) do
-            local t = findMovingTool(cand, names, kind, ord)
-            if t ~= nil then obj, tool, resolved = cand, t, "tool" break end
-        end
-
-        if tool == nil then
-            for _, name in ipairs(names) do
-                for _, cand in ipairs(candidates(v)) do
-                    local e = findEvent(cand, InputAction[name], name)
-                    if e ~= nil then obj, event, resolved = cand, e, name break end
+            if type(singleplayer) == "table" and type(singleplayer.getFiles) == "function" then
+                for _, file in ipairs(singleplayer:getFiles() or {}) do
+                    local fileName = nil
+                    pcall(function() fileName = file:getName() end)
+                    if fileName == name then
+                        if type(v.appendLoadedCpCourse) == "function" then
+                            local ok, success = pcall(v.appendLoadedCpCourse, v, file)
+                            if ok and success == true then loaded = true end
+                        end
+                        break
+                    end
                 end
-                if event ~= nil then break end
             end
-        end
 
-        if event == nil and tool == nil then
-            log("axis '%s' matched none of [%s]; dumping what IS registered:",
-                actionName, table.concat(names, ", "))
-            for i, cand in ipairs(candidates(v)) do
-                dumpRegisteredActions(cand, actionName .. "@" .. i)
-            end
-            return false
-        end
-        -- From here on, use the axis that actually resolved, not the slot name:
-        -- the pulse feeds this straight back into the game's own callback.
-        actionName = resolved
-
-        local dir = ticks > 0 and 1 or -1
-        local steps = math.min(math.abs(ticks), 6)
-        -- One tick is a nudge; a spin is a sweep. Capped so a wild flick cannot
-        -- send the boom to its end stop and leave it there.
-        local ms = math.min(110 * steps, 700)
-
-        -- Re-pulsing the same axis EXTENDS the current hold instead of stacking a
-        -- second one, so a continuous turn is continuous movement.
-        for _, p in ipairs(activePulses) do
-            if p.action == actionName and p.obj == obj and p.tool == tool then
-                p.value = dir
-                p.remain = math.max(p.remain, ms)
-                return true
-            end
-        end
-        activePulses[#activePulses + 1] = {
-            obj = obj, event = event, tool = tool,
-            action = actionName, value = dir, remain = ms,
-        }
-        -- Once per slot only. A dial emits a command per TICK, so logging every
-        -- one buries the player's log in our chatter during normal use, and the
-        -- interesting fact (which joint a slot resolved to) never changes.
-        local slotKey = tostring(arg)
-        if not loggedSlots[slotKey] then
-            loggedSlots[slotKey] = true
-            log("axis '%s' -> %s", slotKey, tool ~= nil and "moving tool" or actionName)
-        end
-        return true
-    end,
-
-    --- Stop every axis immediately. Cheap insurance: if a pulse is ever left
-    --- running by a disconnect mid-move, one key puts the boom back under control.
-    axisStop = function()
-        for i = #activePulses, 1, -1 do
-            local p = activePulses[i]
-            fireAxis(p.obj, p.event, p.action, 0)
-            table.remove(activePulses, i)
-        end
-        return true
-    end,
-
-    --- Go to the cab view / the outside view by MEANING rather than by index.
-    --- VERIFIED 22 Jul: vehicles carry 2-3 cameras and each knows isInside, so a
-    --- profile can say "cab" and be right on every machine, which an index
-    --- cannot (camera 2 is inside on a tractor, outside on an excavator).
-    camInside = function(v) return setCameraWhere(v, true) end,
-    camOutside = function(v) return setCameraWhere(v, false) end,
-
-    --- DIAGNOSTIC: list every input action currently registered.
-    ---
-    --- Same reasoning as dumpCategories: the profile needs about twenty more
-    --- actions (vehicle switch, indicators, cover, time scale, build mode...)
-    --- and inventing their names has failed every time it was tried. What is
-    --- registered depends on CONTEXT, so run it once on foot and once in a
-    --- vehicle: the player's own actions only exist while out of the cab.
-    dumpActions = function(v)
-        local names, seen = {}, {}
-        local function add(n)
-            n = tostring(n)
-            if n ~= "" and not seen[n] then seen[n] = true names[#names + 1] = n end
-        end
-
-        -- Everything the input system currently has bound, whatever owns it.
-        pcall(function()
-            if g_inputBinding == nil or g_inputBinding.events == nil then return end
-            for _, ev in pairs(g_inputBinding.events) do
-                if type(ev) == "table" and ev.actionName ~= nil then add(ev.actionName) end
-            end
-        end)
-
-        -- Plus anything registered on the vehicle or its implements, which can
-        -- differ from the global set.
-        if v ~= nil then
-            for _, obj in ipairs(candidates(v)) do
+            -- Fallback for the active DirectoryView: resolve a FileView and use getEntity().
+            if not loaded then
+                local view = nil
                 pcall(function()
-                    for specName, spec in pairs(obj) do
-                        if type(specName) == "string" and specName:sub(1, 5) == "spec_" and type(spec) == "table" then
-                            local ae = spec.actionEvents
-                            if type(ae) == "table" then
-                                for _, entry in pairs(ae) do
-                                    local ev = resolveEvent(entry)
-                                    if type(entry) == "table" and entry.actionName ~= nil then add(entry.actionName)
-                                    elseif type(ev) == "table" and ev.actionName ~= nil then add(ev.actionName) end
-                                end
-                            end
-                        end
-                    end
+                    if type(storage.getCurrentDirectoryView) == "function" then view = storage:getCurrentDirectoryView()
+                    elseif type(storage.currentDirectoryView) == "table" then view = storage.currentDirectoryView end
                 end)
-            end
-        end
-
-        table.sort(names)
-        local where = (v ~= nil) and "in a vehicle" or "on foot"
-        log("actions (%s): %d registered", where, #names)
-        local line = {}
-        for i = 1, #names do
-            line[#line + 1] = names[i]
-            if #line == 10 or i == #names then
-                log("actions: %s", table.concat(line, ", "))
-                line = {}
-            end
-        end
-        return true
-    end,
-
-    --- DIAGNOSTIC: list every CROP and every FILL TYPE the game defines.
-    ---
-    --- These decide the icon set: a crop icon is needed for every fruit the
-    --- field status can report, and a fill icon for everything a tank or
-    --- trailer can hold. The existing inventory guessed "about 14 crops, more
-    --- if DLCs add some", which is not something to commission artwork from.
-    ---
-    --- Fruit types are the growable crops; fill types are the superset (crops
-    --- plus diesel, water, milk, fertiliser, wool, eggs and the rest).
-    --- Everything openPrices has to guess at, printed once. The page list and the
-    --- statistics frame's sub-tab constants are stripped from the shipped source,
-    --- so this is the only way to know them.
-    dumpMenu = function()
-        log("--- dumpMenu ---")
-        pcall(function()
-            local gui = g_gui and g_gui.guis and g_gui.guis["InGameMenu"] or nil
-            local menu = gui ~= nil and gui.target or nil
-            if type(menu) ~= "table" then log("no InGameMenu target") return end
-            local pages = {}
-            for k, _ in pairs(menu) do
-                if type(k) == "string" and string.sub(k, 1, 4) == "page" then pages[#pages + 1] = k end
-            end
-            table.sort(pages)
-            log("pages: %s", table.concat(pages, " "))
-            if type(menu.pageFrames) == "table" then
-                for i, p in ipairs(menu.pageFrames) do
-                    local nm = "?"
-                    pcall(function() nm = tostring(p.name or p.title or i) end)
-                    log("  pageFrames[%d]: %s", i, nm)
-                end
-            end
-            local F = _G["InGameMenuStatisticsFrame"]
-            if type(F) == "table" then
-                if type(F.SUB_CATEGORY) == "table" then
-                    for k, v in pairs(F.SUB_CATEGORY) do log("  SUB_CATEGORY.%s = %s", tostring(k), tostring(v)) end
-                else
-                    log("  SUB_CATEGORY: absent")
-                end
-                if type(F.HEADER_TITLES) == "table" then
-                    for i, t in ipairs(F.HEADER_TITLES) do log("  HEADER_TITLES[%d] = %s", i, tostring(t)) end
-                end
-            else
-                log("  InGameMenuStatisticsFrame: not a global")
-            end
-            local page = menu.pageStatistics
-            if type(page) == "table" then
-                log("  pageStatistics: subCategoryPaging=%s productList=%s fillTypes=%s",
-                    tostring(page.subCategoryPaging ~= nil), tostring(page.productList ~= nil), type(page.fillTypes))
-                if type(page.fillTypes) == "table" then
-                    for s, section in ipairs(page.fillTypes) do
-                        local n = type(section) == "table" and #section or 0
-                        local first = "?"
-                        pcall(function() first = tostring(section[1] and section[1].name) end)
-                        log("    fillTypes[%d]: %d rows, first=%s", s, n, first)
-                    end
-                end
-            end
-            -- a message type would collapse the whole sequence to one publish
-            pcall(function()
-                for k, v in pairs(MessageType) do
-                    if type(k) == "string" and string.sub(k, 1, 11) == "GUI_INGAME_" then
-                        log("  MessageType.%s = %s", k, tostring(v))
-                    end
-                end
-            end)
-
-            -- The animals and contracts pages have no published "open focused on
-            -- X" message (unlike production), so per-item selection there needs
-            -- their list elements by name. Print what each page actually holds.
-            for _, pf in ipairs({ "pageAnimals", "pageContracts" }) do
-                local p = menu[pf]
-                if type(p) ~= "table" then
-                    log("  %s: absent", pf)
-                else
-                    local lists, others = {}, {}
-                    for k, v in pairs(p) do
-                        if type(k) == "string" then
-                            if type(v) == "table" and (v.setSelectedItem ~= nil or v.reloadData ~= nil) then
-                                lists[#lists + 1] = k
-                            elseif type(v) == "table" and #v > 0 then
-                                others[#others + 1] = string.format("%s[%d]", k, #v)
-                            end
+                local entries = nil
+                pcall(function()
+                    if type(view) == "table" and type(view.getEntries) == "function" then entries = view:getEntries() end
+                end)
+                for _, entry in pairs(entries or {}) do
+                    local entryName = nil
+                    pcall(function()
+                        if type(entry.getName) == "function" then entryName = entry:getName()
+                        elseif type(entry.name) == "string" then entryName = entry.name end
+                    end)
+                    if entryName == name then
+                        local file = entry
+                        pcall(function()
+                            if type(entry.getEntity) == "function" then file = entry:getEntity() or entry end
+                        end)
+                        if type(v.appendLoadedCpCourse) == "function" then
+                            local ok, success = pcall(v.appendLoadedCpCourse, v, file)
+                            if ok and success == true then loaded = true end
                         end
+                        break
                     end
-                    table.sort(lists); table.sort(others)
-                    log("  %s: lists={%s} arrays={%s}", pf, table.concat(lists, " "), table.concat(others, " "))
                 end
             end
         end)
-        log("--- end dumpMenu ---")
+
+        if not loaded and type(v.setCpCourseName) == "function" then
+            local ok = pcall(v.setCpCourseName, v, name)
+            if ok then loaded = true end
+        end
+
+        if not loaded then return false, "Route not found or load API unavailable" end
         return true
     end,
-
-    dumpFillTypes = function()
-        local function report(label, list)
-            table.sort(list)
-            log("%s: %d", label, #list)
-            local line = {}
-            for i = 1, #list do
-                line[#line + 1] = list[i]
-                if #line == 10 or i == #list then
-                    log("%s: %s", label, table.concat(line, ", "))
-                    line = {}
-                end
-            end
+    cpStart = function(v)
+        if type(v.startStopAIVehicle) == "function" then
+            local ok = pcall(v.startStopAIVehicle, v)
+            if ok then return true end
         end
-
-        local fruits = {}
-        pcall(function()
-            local m = g_fruitTypeManager
-            local types = m and (m.fruitTypes or m:getFruitTypes()) or nil
-            if type(types) ~= "table" then return end
-            for _, ft in pairs(types) do
-                if type(ft) == "table" and ft.name ~= nil then fruits[#fruits + 1] = tostring(ft.name):upper() end
-            end
-        end)
-        report("crops", fruits)
-
-        local fills = {}
-        pcall(function()
-            local m = g_fillTypeManager
-            local types = m and (m.fillTypes or m:getFillTypes()) or nil
-            if type(types) ~= "table" then return end
-            for _, ft in pairs(types) do
-                if type(ft) == "table" and ft.name ~= nil then
-                    local n = tostring(ft.name):upper()
-                    if n ~= "UNKNOWN" then fills[#fills + 1] = n end
-                end
-            end
-        end)
-        report("fills", fills)
-        return (#fruits + #fills) > 0
-    end,
-
-    --- DIAGNOSTIC: list every store category the game defines.
-    ---
-    --- Store category is what decides which page a machine belongs to, and
-    --- guessing the names has already cost us twice (EXCAVATORS is really
-    --- FORESTRYEXCAVATORS). The game holds the authoritative list, so ask it
-    --- once rather than discovering each name by driving the machine.
-    dumpCategories = function()
-        local names = {}
-        pcall(function()
-            if g_storeManager == nil then return end
-            -- Two shapes depending on FS version: a keyed table or an array.
-            local cats = g_storeManager.categories or g_storeManager:getCategories()
-            if type(cats) ~= "table" then return end
-            for key, cat in pairs(cats) do
-                local n = nil
-                if type(cat) == "table" then n = cat.name or cat.title end
-                if n == nil and type(key) == "string" then n = key end
-                if n ~= nil then names[#names + 1] = tostring(n):upper() end
-            end
-        end)
-        table.sort(names)
-
-        if #names == 0 then
-            log("categories: none readable from g_storeManager")
-            return false
+        if type(v.toggleAIVehicle) == "function" then
+            local ok = pcall(v.toggleAIVehicle, v)
+            if ok then return true end
         end
-        -- Chunked: one enormous line gets truncated in the log viewer.
-        local line = {}
-        for i = 1, #names do
-            line[#line + 1] = names[i]
-            if #line == 12 or i == #names then
-                log("categories: %s", table.concat(line, ", "))
-                line = {}
-            end
+        if raiseAction(v, "TOGGLE_AI", true) then return true end
+        return false, "Not available"
+    end,
+    cpStop = function(v)
+        if type(v.stopCurrentAIJob) == "function" then
+            local ok = pcall(v.stopCurrentAIJob, v)
+            if ok then return true end
         end
-        log("categories: %d total", #names)
-        return true
+        if raiseAction(v, "TOGGLE_AI", true) then return true end
+        return false, "Not available"
     end,
-
-    --- DIAGNOSTIC: report this vehicle's cameras and moving tools to the log.
-    --- Deliberately prints RAW field names and values rather than the ones we
-    --- expect, because the whole point is to find out what the API actually
-    --- offers before writing control code against it.
-    dumpVehicle = function(v)
-        local name = "?"
-        pcall(function() name = v:getFullName() end)
-        log("--- dumpVehicle: %s ---", name)
-
-        pcall(function()
-            local se = v.spec_enterable
-            local cams = se ~= nil and se.cameras or nil
-            if cams == nil then log("cameras: none") return end
-            log("cameras: %d (active=%s)", #cams, tostring(se.camIndex))
-            for i, cam in ipairs(cams) do
-                local inside, rotY, fov = "?", 0, 0
-                pcall(function() inside = tostring(cam.isInside == true) end)
-                pcall(function() rotY = tonumber(cam.rotY) or 0 end)
-                pcall(function() fov = tonumber(cam.fovY) or 0 end)
-                log("  cam %d: inside=%s rotY=%.2f fovY=%.2f", i, inside, rotY, fov)
-            end
-        end)
-
-        for ci, obj in ipairs(candidates(v)) do
-            pcall(function()
-                local oName = "?"
-                pcall(function() oName = obj:getFullName() end)
-                local sc = obj.spec_cylindered
-                local tools = sc ~= nil and sc.movingTools or nil
-                if tools == nil or #tools == 0 then return end
-                log("[%d] %s: movingTools=%d", ci, oName, #tools)
-                for ti, t in ipairs(tools) do
-                    if ti > 8 then log("  ...more tools omitted") break end
-                    -- Print every scalar field. Field NAMES are what we are here
-                    -- to learn, so enumerate instead of asking for known keys.
-                    local parts = {}
-                    for k, val in pairs(t) do
-                        local tv = type(val)
-                        if tv == "number" then
-                            parts[#parts + 1] = string.format("%s=%.3f", tostring(k), val)
-                        elseif tv == "string" or tv == "boolean" then
-                            parts[#parts + 1] = string.format("%s=%s", tostring(k), tostring(val))
-                        end
-                    end
-                    table.sort(parts)
-                    log("  tool %d: %s", ti, table.concat(parts, " "))
-                end
-            end)
-        end
-        -- Enumerate every spec_ the vehicle carries: field NAMES are what we
-        -- are here to learn (crab steering has no input action, so a direct
-        -- spec call is the only route - find the spec first).
-        pcall(function()
-            local specs = {}
-            for k, _ in pairs(v) do
-                if type(k) == "string" and k:sub(1, 5) == "spec_" then specs[#specs + 1] = k:sub(6) end
-            end
-            table.sort(specs)
-            log("specs (%d): %s", #specs, table.concat(specs, " "))
-        end)
-
-        -- Crab steering deep dump: every scalar field, plus one level into any
-        -- sub-tables that look like mode/state carriers.
-        pcall(function()
-            local cs = v.spec_crabSteering
-            if cs == nil then log("crabSteering: not on this vehicle") return end
-            local parts = {}
-            for k, val in pairs(cs) do
-                local tv = type(val)
-                if tv == "number" or tv == "string" or tv == "boolean" then
-                    parts[#parts + 1] = string.format("%s=%s", tostring(k), tostring(val))
-                end
-            end
-            table.sort(parts)
-            log("crabSteering: %s", table.concat(parts, " "))
-            local modes = cs.crabSteeringModes or cs.steeringModes
-            if type(modes) == "table" then
-                for mi, m in ipairs(modes) do
-                    local nameV = "?"
-                    pcall(function() nameV = tostring(m.name or m.text or mi) end)
-                    log("  mode %d: %s", mi, nameV)
-                end
-            end
-        end)
-
-        log("--- end dumpVehicle ---")
-        return true
-    end,
-
-    -- ---------------------------------------------------------------------
-    -- Actions below use names VERIFIED from a full in-game action dump on
-    -- 22 Jul 2026 (130 registered across on-foot and every vehicle class).
-    -- See fs25-direct-control-verified.md. Do not add a name here that has not
-    -- been seen in that dump: an unregistered name fails silently.
-    -- ---------------------------------------------------------------------
-
-    -- SWITCHING
-    switchVehicle     = function(v) return raiseAny(v, "SWITCH_VEHICLE") end,
-    -- Jump straight into a specific owned vehicle by its network id (fleet dial press).
-    enterVehicle      = enterVehicle,
-    switchVehicleBack = function(v) return raiseAny(v, "SWITCH_VEHICLE_BACK") end,
-    switchImplement   = function(v) return raiseAction(v, "SWITCH_IMPLEMENT") end,
-    -- Entering a vehicle stows the hand tool, so the Use latch goes with it.
-    enterExit         = function(v) return raiseAny(v, "ENTER") end,
-
-    -- SIGNALS
-    indicatorLeft  = function(v) return raiseAction(v, "TOGGLE_TURNLIGHT_LEFT") end,
-    indicatorRight = function(v) return raiseAction(v, "TOGGLE_TURNLIGHT_RIGHT") end,
-    hazards        = function(v) return raiseAction(v, "TOGGLE_TURNLIGHT_HAZARD") end,
-
-    -- TRAILER / LOAD
-    coverToggle  = function(v) return raiseAction(v, "TOGGLE_COVER") end,
-    tipToggle    = function(v) return raiseAction(v, "TOGGLE_TIPSTATE") end,
-    -- Deliberately separate from tipToggle: dumping on the ground makes a mess
-    -- that has to be cleaned up, so it should never be one mis-press away.
-    tipGround    = function(v) return raiseAction(v, "TOGGLE_TIPSTATE_GROUND") end,
-    tensionBelts = function(v) return raiseAction(v, "TOGGLE_TENSION_BELTS") end,
-    -- OBSERVED on a tipper: this is the spec's "tip direction A/B", which the
-    -- first action sweep missed because it only appears on tipping implements.
-    tipSide      = function(v) return raiseAction(v, "TOGGLE_TIPSIDE") end,
-
-    -- IMPLEMENTS (the "all" variants act on the whole train, not just one tool)
-    turnOnAll = function(v) return raiseAction(v, "TURN_ON_ALL_IMPLEMENTS") end,
-    foldAll   = function(v) return raiseAction(v, "FOLD_ALL_IMPLEMENTS") end,
-    lowerAll  = function(v) return raiseAction(v, "LOWER_ALL_IMPLEMENTS") end,
-    -- IMPLEMENT_EXTRA is how FS exposes machine-specific extras: support legs,
-    -- second hitches, grabs. What it does depends on the implement, which is
-    -- why the profile labels it generically.
-    implementExtra  = function(v) return raiseAction(v, "IMPLEMENT_EXTRA") end,
-    implementExtra2 = function(v) return raiseAction(v, "IMPLEMENT_EXTRA2") end,
-    implementExtra3 = function(v) return raiseAction(v, "IMPLEMENT_EXTRA3") end,
-    -- EXTRA4 earns its handler on evidence: a 16-machine sweep on 3 Sep 2026
-    -- found it reporting "Turn on automatic drop" on a baler, which nothing
-    -- else on the deck could reach.
-    implementExtra4 = function(v) return raiseAction(v, "IMPLEMENT_EXTRA4") end,
-    seedsNext       = function(v) return raiseAction(v, "TOGGLE_SEEDS") end,
-    seedsPrev       = function(v) return raiseAction(v, "TOGGLE_SEEDS_BACK") end,
-    doubleSpray     = function(v) return raiseAction(v, "DOUBLED_SPRAY_AMOUNT") end,
-
-    -- HARVEST
-    chopperToggle = function(v) return raiseAction(v, "TOGGLE_CHOPPER") end,
-    unload        = function(v) return raiseAction(v, "UNLOAD") end,
-
-    -- FORESTRY
-    treeAlign  = function(v) return raiseAction(v, "TREE_AUTOMATIC_ALIGN") end,
-    treeDrop   = function(v) return raiseAction(v, "WOOD_HARVESTER_DROP") end,
-    -- The callbackState IS the direction, and the harvester registers only the
-    -- BACK half of the pair - state -1, verified on a Volvo EC250DL (3 Aug):
-    --   CMD 'TOGGLE_CUT_LENGTH_BACK' registered 1 time(s): spec_woodHarvester(state=-1)
-    -- So firing it as registered steps DOWN, while the game's own key (Y) steps
-    -- up (in-game: "it's cycling down through the cut length ... its key press
-    -- goes up"). There is no forward action to switch to - TOGGLE_CUT_LENGTH is
-    -- not registered on the machine at all - but the callback reads the state as
-    -- its direction, so overriding it to +1 drives the same handler upward.
-    cutLength  = function(v) return raiseAction(v, "TOGGLE_CUT_LENGTH_BACK", false, 1) end,
-    headTilt   = function(v) return raiseAction(v, "TOGGLE_WOOD_HARVESTER_TILT") end,
-
-    -- ON FOOT (registered globally, and only while out of a cab)
-    -- Cycling moves off whatever is running, so the Use latch cannot still be
-    -- valid. See handtoolToggle.
-    handtoolCycle  = function(v) return raiseAny(v, "CYCLE_HANDTOOL") end,
-    -- ACTIVATE, not TOGGLE. The key is called "Use" and TOGGLE_HANDTOOL only
-    -- equips or puts away the tool - the game's own strings are explicit:
-    --   input_TOGGLE_HANDTOOL   = Toggle hand tool
-    --   input_ACTIVATE_HANDTOOL = Activate hand tool   ("Use chainsaw")
-    -- Pressing it repeatedly equipped and unequipped, which reads as a dead key
-    -- (in-game, 4 Aug: "the On Foot Use button didnt appear to do anything").
-    --
-    -- ACTIVATE_HANDTOOL is registered by the TOOL, not globally, so it only
-    -- exists while one is in hand. That is correct - there is nothing to use
-    -- otherwise - and raiseGlobal now dumps the table when it misses, so a
-    -- failure says which of the two it was.
-    --
-    -- No equip/put-away key is needed: CYCLE_HANDTOOL wraps through EMPTY HANDS
-    -- (verified in-game, 4 Aug), so the Tool key both draws a tool and
-    -- puts it away. TOGGLE_HANDTOOL would be a third key doing what Tool already
-    -- does.
-    -- USE IS HELD, NOT TOGGLED.
-    --
-    -- Every hand tool in the game drives the same action button, and they split
-    -- on how: the marking spray is a TAP ("press to permanently paint the
-    -- symbol") while the horse brush, pressure washer and chainsaw are HOLDS
-    -- ("keep holding until the bar fills"). One latch cannot serve both - it
-    -- acted on every second press of a tap tool, so the spray would have painted,
-    -- then done nothing, then painted.
-    --
-    -- So the deck key's own press and release drive the game's button directly:
-    -- tap the key for a tap, hold the key for a hold. That is exactly what the
-    -- game's help tells players to do with a mouse, it needs no state on either
-    -- side, and there is no latch left to drift out of step with the game.
-    --
-    -- The plugin sends these; it maps its `handtoolToggle` command onto the pair
-    -- so no shipped profile has to change.
-    handtoolPress   = function(v) return raiseAny(v, "ACTIVATE_HANDTOOL", false, 1) end,
-    handtoolRelease = function(v) return raiseAny(v, "ACTIVATE_HANDTOOL", false, 0) end,
-
-    --- Kept for a key configured by hand against an older plugin: a plain click,
-    --- which is right for the tap tools and gives a brief cut on the saw.
-    handtoolToggle = function(v)
-        local ok = raiseAny(v, "ACTIVATE_HANDTOOL", false, 1)
-        if ok then raiseAny(v, "ACTIVATE_HANDTOOL", false, 0) end
-        return ok
-    end,
-    buildMode      = function(v) return raiseAny(v, "TOGGLE_CONSTRUCTION") end,
-    flashlight     = function(v) return raiseAny(v, "TOGGLE_LIGHTS_FPS") end,
-
-    -- SESSION (work in and out of a vehicle)
-    timeUp     = function() return stepTimeScale(1) end,
-    timeDown   = function() return stepTimeScale(-1) end,
-    -- NOT raiseAny. Raising MENU/PAUSE opens the thing, and then the input
-    -- context changes - the in-game action is no longer the live one - so the
-    -- second press raises an action nobody is listening to and the menu stays up
-    -- (in-game, 3 Aug: "on foot, menu buttons still does nothing", "pause wont
-    -- unpause"). Drive the GUI and the mission directly instead, the way the
-    -- shop key already does, so open and close are the same key.
-    -- PAUSE IS GONE, and could not have worked. Pausing halts the mission update,
-    -- so the mod stops ticking and the pipe closes: the unpause press is never
-    -- heard, and telemetry dies for the whole deck until you unpause in-game.
-    -- Kept as an alias to the cycle so an old profile does not have a dead key.
-    pause      = function() return cycleTimeScale() end,
-    timeCycle  = function() return cycleTimeScale() end,
-    -- An exact speed, for the Edge widget's speed chip (value: the time scale).
-    -- In-game 22 Oct: g_currentMission:setTimeScale(5) reads back 5. Only the
-    -- host may change the speed in multiplayer, so a client is refused by name
-    -- rather than left wondering why nothing happened.
-    setTimeScale = function(_, value)
-        local m = g_currentMission
-        if m == nil or type(value) ~= "number" or value < 1 or value > 120 then return false, "Not available" end
-        local server = true
-        pcall(function() server = m:getIsServer() end)
-        if not server then return false, "Host only" end
-        local ok = pcall(function() m:setTimeScale(value) end)
-        return ok
-    end,
-    menu       = function() return toggleInGameMenu() end,
-    screenshot = function(v) return raiseAny(v, "TAKE_SCREENSHOT") end,
-    mapToggle  = function(v) return raiseAny(v, "TOGGLE_MAP") end,
-    mapSize    = function(v) return raiseAny(v, "TOGGLE_MAP_SIZE") end,
-    helpToggle = function(v) return raiseAny(v, "TOGGLE_HELP_TEXT") end,
-
-    -- RADIO
-    radioToggle = function(v) return raiseAny(v, "RADIO_TOGGLE") end,
-    radioNext   = function(v) return raiseAny(v, "RADIO_NEXT_ITEM") end,
-    radioPrev   = function(v) return raiseAny(v, "RADIO_PREVIOUS_ITEM") end,
-    radioChannel= function(v) return raiseAny(v, "RADIO_NEXT_CHANNEL") end,
-
-    -- MENU drill-downs (no vehicle needed; see NO_VEHICLE below)
-    openCalendar = function() return openMenuPage("pageCalendar") end,
-    openAnimals = function(_, _, arg)
-        return openFocusedPage("pageAnimals", { "list" },
-            { "husbandries", "clusters", "animalItems", "items" }, arg, "openAnimals")
-    end,
-    openContracts = function(_, _, arg)
-        return openFocusedPage("pageContracts", { "contractsList" },
-            { "contracts", "missions", "sortedContracts", "contractsToShow", "items" }, arg, "openContracts")
-    end,
-    openProduction = function(_, _, arg) return openProductionPage(arg) end,
-    openMap = function() return openMenuPage("pageMapOverview") end,
-    openStats = function() return openMenuPage("pageStatistics") end,
-    openPrices = function(_, _, arg) return openPricesPage(arg) end,
-    -- DIAGNOSTICS for the Edge widget (scripts/Probe.lua): read-only, except the
-    -- time-scale check, which restores the speed it found.
-    probeReport = function() return FarmHandProbe ~= nil and FarmHandProbe.report(Farmhand.farmId) end,
-    probeReport2 = function() return FarmHandProbe ~= nil and FarmHandProbe.report2(Farmhand.farmId) end,
-    probeTimeScale = function(_, v) return FarmHandProbe ~= nil and FarmHandProbe.timeScale(v ~= 0 and v or 5) end,
-    -- The shop is its own top-level GUI, not a page of InGameMenu (VERIFIED:
-    -- g_gui.guis holds both "InGameMenu" and "ShopMenu"), so it needs its own
-    -- open rather than goToPage.
-    openShop = function()
-        local ok = false
-        pcall(function()
-            if g_gui == nil or g_gui.guis == nil or g_gui.guis["ShopMenu"] == nil then return end
-            local isOpen = false
-            pcall(function() isOpen = (g_gui.currentGuiName == "ShopMenu") end)
-            if isOpen and not openOnly then g_gui:showGui("") elseif not isOpen then g_gui:showGui("ShopMenu") end
-            ok = true
-        end)
-        return ok
-    end,
+    adSetStartTarget = function(v, value, arg) return autodriveSetTarget(v, value, arg) end,
+    adSetUnloadTarget = function(v, value, arg) return autodriveSetUnloadTarget(v, value, arg) end,
+    adSetFillType = function(v, value, arg) return autodriveSetFillType(v, value, arg) end,
+    adSetTarget = function(v, value, arg) return autodriveSetTarget(v, value, arg) end,
+    adSetMode = function(v, value, arg) return autodriveSetMode(v, value, arg) end,
+    adStart = function(v) return autodriveStart(v) end,
 }
 
---- Commands a dial can emit many times per second.
-local HIGH_RATE = { axis = true, cruiseSet = true, cruiseSpeed = true }
-
---- Commands that act on the game/UI rather than a vehicle, so they must still
---- work on foot (otherwise a telemetry key would be dead outside a cab).
-local NO_VEHICLE = {
-    openCalendar = true, openAnimals = true, openContracts = true,
-    openProduction = true, openMap = true, openStats = true, openShop = true,
-    -- reads the store manager, not the player, so it must not need a cab
-    dumpCategories = true,
-    -- entering a vehicle is exactly a thing you do while on foot
-    enterVehicle = true,
-    -- must run on foot too: the player's own actions exist only out of the cab
-    dumpActions = true,
-    dumpFillTypes = true,
-    -- menu commands are UI, not vehicle actions
-    dumpMenu = true, openPrices = true,
-    probeReport = true, probeReport2 = true, probeTimeScale = true,
-    -- On-foot and session actions. These are registered globally, so requiring a
-    -- vehicle would make the whole ON-FOOT page dead the moment you step out.
-    handtoolCycle = true, handtoolToggle = true, handtoolPress = true, handtoolRelease = true, buildMode = true, flashlight = true,
-    timeUp = true, timeDown = true, timeCycle = true, setTimeScale = true, pause = true, menu = true, screenshot = true,
-    mapToggle = true, mapSize = true, helpToggle = true,
-    radioToggle = true, radioNext = true, radioPrev = true, radioChannel = true,
-    switchVehicle = true, switchVehicleBack = true, enterExit = true,
-}
-
---- Add a handler from another file (EdgeCommands.lua, the widget's commands).
---- Every one registered this way acts on the game or the menu, never on the
---- controlled vehicle, so it is allowed on foot.
-function FarmHandCommands.register(name, fn)
-    HANDLERS[name] = fn
-    NO_VEHICLE[name] = true
+-- External edge/widget command registration.
+function FarmHandCommands.register(name, handler)
+    if type(name) == "string" and type(handler) == "function" then
+        HANDLERS[name] = handler
+    end
 end
 
---- The menu opener, for EdgeCommands.lua. It honours openOnly like every page
---- key here, so a widget tap never closes the page it asked for.
-FarmHandCommands.openMenuPage = openMenuPage
-
---- Execute a command table { name, value }. Logs the outcome once.
--- Returns true, or false and a short reason the widget shows on its button
--- ("Not in a vehicle"). The plugin ignores the result, as it always has.
 function FarmHandCommands.execute(cmd)
-    if cmd == nil or cmd.name == nil then return false, "No command" end
-    local handler = HANDLERS[cmd.name]
-    if handler == nil then
-        log("unknown command '%s'", tostring(cmd.name))
-        return false, "Not supported"
+    if type(cmd) ~= "table" then return false, "Invalid command" end
+
+    local name = cmd.name
+    if type(name) ~= "string" or name == "" then return false, "Missing command name" end
+
+    local handler = HANDLERS[name]
+    if type(handler) ~= "function" then
+        return false, "Unknown command"
     end
+
+    -- enterVehicle is global and resolves its target directly from NetworkUtil.
+    -- It must not require a currently controlled vehicle.
+    if name == "enterVehicle" then
+        local arg = cmd.arg
+        if arg == nil then arg = cmd.value end
+        return enterVehicle(nil, cmd.value, arg)
+    end
+
+    if name == "refreshlivestock" then
+        local ok, first, second = pcall(handler, nil, cmd.value, cmd.arg)
+        if not ok then return false, "Command error" end
+        if first == true then return true end
+        if first == false and type(second) == "string" then return false, second end
+        if first == nil then return true end
+        return false, "Not available"
+    end
+
     local v = getControlled()
-    if v == nil and not NO_VEHICLE[cmd.name] then
-        log("command '%s' ignored: not in a vehicle", cmd.name)
-        return false, "Not in a vehicle"
+    if type(v) ~= "table" then
+        -- Some utility/menu commands may be vehicle-independent in future.
+        -- enterVehicle above is already handled globally.
+        return false, "No controlled vehicle"
     end
-    openOnly = (cmd.source == "edge")
-    local ok, result, reason = pcall(handler, v, cmd.value, cmd.arg)
-    openOnly = false
-    if not ok then
-        log("command '%s' errored: %s", cmd.name, tostring(result))
-        return false, "Error"
-    elseif result == false then
-        log("command '%s' had no effect (no direct fn or action)", cmd.name)
-        return false, reason or "Not available"
-    elseif not HIGH_RATE[cmd.name] then
-        -- Success is logged for one-shot commands only. A dial sends a command
-        -- per tick, so "ok" on every one would flood the player's log during
-        -- ordinary use. Failures always log, at any rate.
-        log("command '%s' ok", cmd.name)
+
+    local ok, first, second = pcall(handler, v, cmd.value, cmd.arg)
+    if not ok then return false, "Command error" end
+    if first == nil then return true end
+    if first == true then return true end
+    if first == false then
+        if type(second) == "string" then return false, second end
+        return false, "Not available"
     end
+
+    if type(second) == "string" then return false, second end
     return true
 end
 
--- ---------------------------------------------------------------- capability
---
--- What this machine can ACTUALLY do, as JSON for the frame.
---
--- The deck was offering keys the machine cannot perform - cut length on a
--- grapple excavator, unload on a forage harvester that has no tank to empty -
--- and the player has no way to tell "unsupported" from "broken" (in-game,
--- 3 Aug: "would it not make sense to check the current vehicle and what its
--- capabilities are before presenting actions for it?").
---
--- Two kinds of answer, because commands come in two kinds:
---   actions  every input action name registered on the machine or its
---            implements. Covers every command that raises an action.
---   canTip   commands that call game FUNCTIONS rather than raise actions need
---            their own probe; unload is the one that matters.
---
--- Cached per vehicle: the walk touches every spec_ table, which is why the
--- joints lookup is cached the same way.
---
--- But NOT cached forever, which is what it used to do, and which was wrong in
--- the most misleading possible way. FS registers a spec's action events as you
--- enter the machine and as implements attach - not at load - so the first frame
--- after entering sees a PARTIAL list. Caching that snapshot for the life of the
--- vehicle meant the deck dimmed keys that work: the log said
---   dimmed "cutLength" - Volvo EC250DL has no TOGGLE_CUT_LENGTH_BACK
--- while the very same machine's own log said
---   CMD 'TOGGLE_CUT_LENGTH_BACK': entry located in spec_woodHarvester ... ok
--- Both true, half a second apart (in-game, 3 Aug: "nothing is dimming" - the
--- wrong things were).
---
--- So the cache is keyed on how many action events are registered right now.
--- Counting is a fraction of the cost of resolving every name, sorting and
--- building the string, and it catches both causes of change: late spec
--- registration, and attaching or dropping an implement.
-local capsCache = setmetatable({}, { __mode = "k" })
+-- Vehicle-independent enterVehicle command; handler accepts arg/value network id.
+FarmHandCommands.register("enterVehicle", enterVehicle)
 
-local function actionEventCount(v)
-    local n = 0
-    pcall(function()
-        for _, obj in ipairs(candidates(v)) do
-            for specName, spec in pairs(obj) do
-                if type(specName) == "string" and specName:sub(1, 5) == "spec_" and type(spec) == "table" then
-                    for _ in pairs(spec.actionEvents or {}) do n = n + 1 end
-                end
-            end
-        end
-    end)
-    return n
-end
-
-function FarmHandCommands.capabilitiesJson(v)
-    if v == nil then return "null" end
-    local sig = actionEventCount(v)
-    local cached = capsCache[v]
-    if cached ~= nil and cached.sig == sig then return cached.json end
-    if cached ~= nil then
-        log("CAPS recount %d -> %d action events, rebuilding", cached.sig, sig)
+-- Immediately mark the livestock edge frame due for the next update.
+FarmHandCommands.register("refreshlivestock", function(_, _, _)
+    if FarmHandEdge ~= nil and type(FarmHandEdge.soon) == "function" then
+        FarmHandEdge.soon("livestock", 0)
+        return true
     end
-
-    local names, seen, labels = {}, {}, {}
-    pcall(function()
-        for _, obj in ipairs(candidates(v)) do
-            for specName, spec in pairs(obj) do
-                if type(specName) == "string" and specName:sub(1, 5) == "spec_" and type(spec) == "table" then
-                    for _, entry in pairs(spec.actionEvents or {}) do
-                        local ok, n = pcall(entryActionName, entry)
-                        if ok and type(n) == "string" and not seen[n] then
-                            seen[n] = true
-                            names[#names + 1] = n
-                            -- DIAGNOSTIC: is there a real name behind the generic
-                            -- "Function 1/2/3" keys? Logged for the extras only,
-                            -- plus a couple of knowns as a CONTROL - if DETACH
-                            -- also reports "(none)" then the field is simply not
-                            -- populated here and the answer is no, rather than
-                            -- the extras being special. A null result needs a
-                            -- control test.
-                            -- The generic "Function 1/2/3" keys are the reason
-                            -- this is here: what an extra DOES is entirely
-                            -- machine-defined, and FS knows the answer - it is
-                            -- the text in its own F1 help bar. Verified 3 Sep
-                            -- 2026 on a John Deere 1270G: "Turn on tree
-                            -- harvester", "Fold tree harvester", "Change cut
-                            -- length (5.0m)". Only the extras: every other key
-                            -- has a name that is true on every machine.
-                            if n:sub(1, 15) == "IMPLEMENT_EXTRA" then
-                                local ok2, t = pcall(entryDisplayText, entry)
-                                if ok2 and t ~= nil then labels[n] = t end
-                                noteDisplayText(n, ok2 and t or nil)
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end)
-    table.sort(names)
-
-    local canTip = false
-    pcall(function()
-        for _, obj in ipairs(candidates(v)) do
-            if type(obj.getTipState) == "function" and type(obj.startTipping) == "function" then
-                canTip = true
-                break
-            end
-        end
-    end)
-
-    local quoted = {}
-    for i, n in ipairs(names) do quoted[i] = '"' .. n .. '"' end
-    -- What the game itself calls each extra, so the deck can stop saying
-    -- "Function 1". Absent on a machine with no extras, and absent entirely from
-    -- an older mod - the plugin must treat a missing map as "no idea", not as
-    -- "no label", or every extra key goes blank on a multiplayer host running
-    -- an older copy.
-    local lbl = {}
-    for n, t in pairs(labels) do
-        lbl[#lbl + 1] = string.format('"%s":"%s"', n, jsonEsc(t))
-    end
-    table.sort(lbl)
-    local json = string.format('{"actions":[%s],"canTip":%s,"labels":{%s}}',
-        table.concat(quoted, ","), tostring(canTip), table.concat(lbl, ","))
-    capsCache[v] = { sig = sig, json = json }
-    return json
-end
-
--- ---------------------------------------------------------------------------
--- LIVE STATE, for keys that should name the action they will PERFORM.
---
--- In-game, 3 Aug: "for 'lower' action, is it possible to detect its status and
--- switch to 'raise'? same logic with pipe in/out. Start/Stop Tool would be good.
--- Lights on/off if possible."
---
--- Deliberately NOT cached, unlike capabilitiesJson: capabilities are a property
--- of the machine and never change, state is the whole point and changes every
--- frame. Runs at the 4 Hz frame rate over the vehicle plus its direct
--- implements, which is a handful of field reads.
---
--- Every field is TRISTATE: true, false, or null meaning "this machine has no
--- such thing". The deck must render null as the neutral name ("Lower/Raise"),
--- never as false, or a machine with no pipe would sit there advertising "Pipe
--- out" forever.
---
--- Each probe is logged ONCE per session with the raw values behind it. Five API
--- guesses shipped blind is how the last three rounds of this went; the log means
--- one glance at a real machine settles which paths are actually there.
--- ---------------------------------------------------------------------------
-
--- tostring(nil) is "nil", which is not JSON and would land in the plugin as a
--- parse failure for the WHOLE frame - one machine with no pipe killing every
--- readout on the deck.
-local function jbool(b)
-    if b == nil then return "null" end
-    return tostring(b == true)
-end
-
-local steeringSpecDumped = false
-local aiModeDumped = false
-local lastAiMode = nil
-local statePathLogged = {}
-local function noteStatePath(what, detail)
-    if statePathLogged[what] then return end
-    statePathLogged[what] = true
-    log("STATE '%s' resolved via %s", what, detail)
-end
-
---- OR across the machine and its implements; nil unless at least one HAS the thing.
-local function anyTrue(v, probe)
-    local result = nil
-    for _, obj in ipairs(candidates(v)) do
-        pcall(function()
-            local got = probe(obj)
-            if got ~= nil then
-                if result == nil then result = false end
-                if got == true then result = true end
-            end
-        end)
-    end
-    return result
-end
-
-function FarmHandCommands.stateJson(v)
-    if v == nil then return "null" end
-
-    -- LOWERED: implements answer this, the tractor does not.
-    local lowered = anyTrue(v, function(o)
-        if type(o.getIsLowered) ~= "function" then return nil end
-        noteStatePath("lowered", "getIsLowered()")
-        return o:getIsLowered() == true
-    end)
-
-    -- TOOL RUNNING.
-    local on = anyTrue(v, function(o)
-        if type(o.getIsTurnedOn) ~= "function" then return nil end
-        noteStatePath("on", "getIsTurnedOn()")
-        return o:getIsTurnedOn() == true
-    end)
-
-    -- FOLDED. True only when EVERY foldable is folded in, because that is when
-    -- the key will unfold: FS folds all of them together.
-    local anyFoldable, allFolded = false, true
-    for _, obj in ipairs(candidates(v)) do
-        pcall(function()
-            if obj.spec_foldable == nil then return end
-            anyFoldable = true
-            local isUnfolded = nil
-            if type(obj.getIsUnfolded) == "function" then
-                isUnfolded = obj:getIsUnfolded() == true
-                noteStatePath("folded", "getIsUnfolded()")
-            else
-                -- Fallback: the anim sits at one end of its travel. Which end is
-                -- "in" depends on foldMoveDirection, so read the direction too
-                -- rather than assuming 0 == folded.
-                local sp = obj.spec_foldable
-                local t, dir = sp.foldAnimTime, sp.foldMoveDirection
-                if type(t) == "number" then
-                    isUnfolded = (type(dir) == "number" and dir < 0) and (t < 0.5) or (t > 0.5)
-                    noteStatePath("folded", string.format("spec_foldable.foldAnimTime=%.2f dir=%s", t, tostring(dir)))
-                end
-            end
-            if isUnfolded == true then allFolded = false end
-        end)
-    end
-    -- written long-hand: `anyFoldable and allFolded or nil` silently collapses
-    -- the false case back to nil, which reads as "no fold on this machine".
-    local folded = nil
-    if anyFoldable then folded = allFolded end
-
-    -- PIPE. State 1 is stowed; anything above it is on the way out or out.
-    local pipe = nil
-    for _, obj in ipairs(candidates(v)) do
-        pcall(function()
-            local sp = obj.spec_pipe
-            if sp == nil or type(sp.currentState) ~= "number" then return end
-            pipe = sp.currentState > 1
-            noteStatePath("pipe", string.format("spec_pipe.currentState=%d target=%s",
-                sp.currentState, tostring(sp.targetState)))
-        end)
-        if pipe ~= nil then break end
-    end
-
-    -- STEERING ASSIST: dump the spec ONCE so we stop guessing at its shape.
-    --
-    -- getAIAutomaticSteeringEnabled does not exist - stateJson reported
-    -- "steering":null and the resolver never fired (verified 4 Aug), which is
-    -- also why steeringToggle falls through to raising TOGGLE_AI_STEERING. The
-    -- spec itself IS present (spec_aiAutomaticSteering appears in the game log),
-    -- so the state is in there under a name we have not guessed yet.
-    --
-    -- In-game testing also found the reason a guess would have misled us: FS25 has a MODE
-    -- choice, AI Worker vs Steering Assist. In AI Worker mode the assist audibly
-    -- turns on and straight back off, so ANY field we picked would have read
-    -- false in that mode and true in the other - and a wrong field would look
-    -- exactly like a correct one until someone switched modes.
-    pcall(function()
-        if steeringSpecDumped then return end
-        for _, obj in ipairs(candidates(v)) do
-            local sp = obj.spec_aiAutomaticSteering
-            if type(sp) == "table" then
-                steeringSpecDumped = true
-                local bits = {}
-                for k, val in pairs(sp) do
-                    local t = type(val)
-                    if t == "boolean" or t == "number" or t == "string" then
-                        bits[#bits + 1] = string.format("%s=%s(%s)", tostring(k), tostring(val), t)
-                    elseif t == "function" then
-                        bits[#bits + 1] = tostring(k) .. "()"
-                    end
-                end
-                table.sort(bits)
-                log("STEERING spec_aiAutomaticSteering: %s", table.concat(bits, ", "))
-                -- and any steering-ish function on the vehicle itself
-                local fns = {}
-                for k, val in pairs(obj) do
-                    if type(k) == "string" and type(val) == "function"
-                       and string.find(string.lower(k), "steering") then
-                        fns[#fns + 1] = k
-                    end
-                end
-                table.sort(fns)
-                log("STEERING vehicle functions: %s", (#fns > 0) and table.concat(fns, ", ") or "(none)")
-                break
-            end
-        end
-    end)
-
-    -- AI MODE: log the VALUE every time it changes.
-    --
-    -- getAIModeSelection / setAIModeSelection both exist (4 Aug dump), so a mode
-    -- key is possible - but the enum they use is unknown, and guessing it is how
-    -- you ship a key that puts the player in the wrong mode. Logging on CHANGE
-    -- rather than once means a single session where the mode is flipped yields
-    -- both values, instead of one value per reload.
-    pcall(function()
-        if type(v.getAIModeSelection) ~= "function" then return end
-        local cur = v:getAIModeSelection()
-        if cur ~= lastAiMode then
-            log("AIMODE getAIModeSelection() = %s (%s)", tostring(cur), type(cur))
-            lastAiMode = cur
-        end
-    end)
-
-    -- ONE-TIME HUNT for the AI MODE selector.
-    --
-    -- FS25 makes the player choose AI Worker vs Steering Assist (l10n has
-    -- ai_modeWorker and ai_modeSteeringAssist), and the profile wants a key for it -
-    -- reasonable, since the mode decides whether the Steer key can work at all.
-    -- But NO global input action switches it: the only AI actions registered are
-    -- TOGGLE_AI, TOGGLE_AI_STEERING and TOGGLE_AI_STEERING_LINES, so it is not a
-    -- bindable command and there is nothing to raise.
-    --
-    -- So look for it as state. Dumps anything mode-ish on the vehicle and on
-    -- g_currentMission, once, rather than shipping a guess at a setter - the
-    -- lesson from steeringEnabled, which took one dump and no guesses.
-    pcall(function()
-        if aiModeDumped then return end
-        aiModeDumped = true
-        local hits = {}
-        local function scan(tbl, label)
-            if type(tbl) ~= "table" then return end
-            for k, val in pairs(tbl) do
-                if type(k) == "string" and string.find(string.lower(k), "mode") then
-                    local t = type(val)
-                    if t == "function" then hits[#hits + 1] = label .. "." .. k .. "()"
-                    elseif t == "boolean" or t == "number" or t == "string" then
-                        hits[#hits + 1] = string.format("%s.%s=%s", label, k, tostring(val))
-                    end
-                end
-            end
-        end
-        scan(v, "vehicle")
-        pcall(function() scan(g_currentMission, "mission") end)
-        pcall(function() scan(v.spec_aiJobVehicle, "spec_aiJobVehicle") end)
-        pcall(function() scan(v.spec_aiFieldWorker, "spec_aiFieldWorker") end)
-        table.sort(hits)
-        log("AIMODE candidates: %s", (#hits > 0) and table.concat(hits, ", ") or "(nothing named *mode*)")
-        -- the enum itself, if FS exposes one as a global
-        for _, name in ipairs({ "AIModeSelection", "AIMode", "AIModeType" }) do
-            local g = _G[name]
-            if type(g) == "table" then
-                local kv = {}
-                for k, val in pairs(g) do
-                    if type(k) == "string" then kv[#kv + 1] = k .. "=" .. tostring(val) end
-                end
-                table.sort(kv)
-                log("AIMODE enum %s: %s", name, table.concat(kv, ", "))
-                -- the two sub-tables carry the numbers and the display strings;
-                -- with those the key can label itself in the game's own words
-                for _, sub in ipairs({ "MODE", "MODE_TEXTS" }) do
-                    if type(g[sub]) == "table" then
-                        local parts = {}
-                        for k2, v2 in pairs(g[sub]) do
-                            parts[#parts + 1] = tostring(k2) .. "=" .. tostring(v2)
-                        end
-                        table.sort(parts)
-                        log("AIMODE %s.%s: %s", name, sub, table.concat(parts, ", "))
-                    end
-                end
-            end
-        end
-    end)
-
-    -- STEERING ASSIST: state AND whether it is even allowed right now.
-    --
-    -- Both names come from the 4 Aug spec dump, not from guesswork:
-    --   spec_aiAutomaticSteering.steeringEnabled  - boolean, the actual state
-    --   getIsAIAutomaticSteeringAllowed()         - can it engage at all
-    --
-    -- The getter I originally assumed - getAIAutomaticSteeringEnabled - simply
-    -- does not exist. The SETTER does, which is why the old code tested for both
-    -- and silently fell through to raising the input action.
-    --
-    -- `allowed` is the more valuable half. FS25 makes the player choose between
-    -- AI Worker mode and Steering Assist mode, and in AI Worker mode the assist
-    -- turns on and immediately off again (in-game, 4 Aug) - a key that beeps and
-    -- does nothing, with no way to know why. Reporting it lets the deck dim the
-    -- key in the mode where it cannot work, which explains the situation instead
-    -- of leaving the player to discover it.
-    local aiMode = nil
-    pcall(function()
-        if type(v.getAIModeSelection) == "function" then
-            local m = tonumber(v:getAIModeSelection())
-            if m ~= nil then aiMode = m end
-        end
-    end)
-
-    local steering, steeringAllowed = nil, nil
-    for _, obj in ipairs(candidates(v)) do
-        pcall(function()
-            local sp = obj.spec_aiAutomaticSteering
-            if type(sp) == "table" and type(sp.steeringEnabled) == "boolean" then
-                steering = sp.steeringEnabled
-                noteStatePath("steering", "spec_aiAutomaticSteering.steeringEnabled")
-            end
-            if type(obj.getIsAIAutomaticSteeringAllowed) == "function" then
-                steeringAllowed = obj:getIsAIAutomaticSteeringAllowed() == true
-                noteStatePath("steeringAllowed", "getIsAIAutomaticSteeringAllowed()")
-            end
-        end)
-        if steering ~= nil then break end
-    end
-
-    -- LIGHTS: the mask is non-zero when any light type is lit.
-    local lights = nil
-    for _, obj in ipairs(candidates(v)) do
-        pcall(function()
-            local sp = obj.spec_lights
-            if sp == nil or type(sp.lightsTypesMask) ~= "number" then return end
-            lights = sp.lightsTypesMask ~= 0
-            noteStatePath("lights", string.format("spec_lights.lightsTypesMask=%d", sp.lightsTypesMask))
-        end)
-        if lights ~= nil then break end
-    end
-
-    return string.format(
-        '{"lowered":%s,"on":%s,"folded":%s,"pipe":%s,"lights":%s,"steering":%s,' ..
-        '"steeringAllowed":%s,"aiMode":%s}',
-        jbool(lowered), jbool(on), jbool(folded), jbool(pipe), jbool(lights),
-        jbool(steering), jbool(steeringAllowed),
-        (aiMode ~= nil) and string.format("%d", aiMode) or "null")
-end
+    return false, "Edge collector unavailable"
+end)

@@ -432,10 +432,37 @@ function Farmhand:update(dt)
             -- to bound a pathological save. ~20KB every 2s over a local pipe.
             bits[#bits + 1] = '"fleet":' .. C.fleet(self.farmId, 99)
             bits[#bits + 1] = '"contracts":' .. C.contracts(self.farmId, 6)
-            local v = nil
-            pcall(function() v = g_localPlayer ~= nil and g_localPlayer:getCurrentVehicle() or nil end)
-            local field = C.currentField(v)
-            if field ~= nil then bits[#bits + 1] = '"field":' .. field end
+
+            local cpJson = "[]"
+            local cpRouteSource = ""
+            pcall(function()
+                local cp = _G.FarmHandCourseplayCollector
+                if cp ~= nil and type(cp.savedRoutesJson) == "function" then
+                    cpJson = cp.savedRoutesJson()
+                end
+                if cp ~= nil and type(cp.routeSourceJson) == "function" then
+                    cpRouteSource = cp.routeSourceJson()
+                end
+                bits[#bits + 1] = '"cpRoutes":' .. cpJson
+                bits[#bits + 1] = '"cpRouteSource":' .. cpRouteSource
+            end)
+
+            local adJson = "[]"
+            pcall(function()
+                local ad = _G.FarmHandAutodriveCollector
+                if ad ~= nil and type(ad.targetsJson) == "function" then
+                    adJson = ad.targetsJson()
+                end
+                bits[#bits + 1] = '"adTargets":' .. adJson
+            end)
+
+            if not Farmhand.routeTargetLogged then
+                Farmhand.routeTargetLogged = true
+                local cpCount = select(2, cpJson:gsub("{", ""))
+                local adCount = select(2, adJson:gsub("{", ""))
+                log("FARM route/target payload cpCount=%d adCount=%d cpCollector=%s adCollector=%s", cpCount, adCount,
+                    tostring(type(_G.FarmHandCourseplayCollector)), tostring(type(_G.FarmHandAutodriveCollector)))
+            end
             return "{" .. table.concat(bits, ",") .. "}"
         end)
         if not ok then self:reportTierFail("SLOW", payload) end
@@ -505,5 +532,72 @@ function Farmhand:deleteMap()
     self.probeDone = false
     self.lateStartTried = false
 end
+
+--- Reload dependent Lua files without restarting the save or replacing this
+--- lifecycle object (reloadng Farmhand.lua or Transport.lua here would risk
+--- duplicate mod-event listeners and stale transport instances).
+function Farmhand.reloadDependentFiles()
+    if type(source) ~= "function" then
+        log("reload scripts: source() unavailable")
+        return false, "source unavailable"
+    end
+
+    local dir = g_currentModDirectory
+    if type(dir) ~= "string" or dir == "" then
+        log("reload scripts: g_currentModDirectory unavailable")
+        return false, "mod directory unavailable"
+    end
+
+    local sep = dir:sub(-1) ~= "/" and dir:sub(-1) ~= "\\" and "/" or ""
+    local base = dir .. sep
+    local order = {
+        "Collectors.lua",
+        "courseplayCollector.lua",
+        "autodriveCollector.lua",
+        "livestockCollector.lua",
+        "EdgeCollectors.lua",
+        "Commands.lua",
+        "EdgeCommands.lua",
+        "Probe.lua",
+    }
+
+    local failed = {}
+    for _, name in ipairs(order) do
+        local ok, err = pcall(source, base .. name)
+        if not ok then
+            failed[#failed + 1] = name .. "=" .. tostring(err)
+            log("reload scripts: %s failed: %s", name, tostring(err))
+        else
+            log("reload scripts: loaded %s", name)
+        end
+    end
+
+    pcall(function()
+        if FarmHandCollectors ~= nil and type(FarmHandCollectors.resetCaches) == "function" then
+            FarmHandCollectors.resetCaches()
+        end
+    end)
+    pcall(function()
+        if FarmHandEdge ~= nil and type(FarmHandEdge.reset) == "function" then
+            FarmHandEdge.reset()
+        end
+    end)
+
+    if #failed > 0 then
+        return false, table.concat(failed, "; ")
+    end
+
+    log("reload scripts: dependent files reloaded")
+    return true
+end
+
+-- Public global entry point for console/debug calls.
+_G.reloadFarmHandDependentFiles = function()
+    if type(Farmhand) ~= "table" or type(Farmhand.reloadDependentFiles) ~= "function" then
+        return false, "Farmhand reload API unavailable"
+    end
+    return Farmhand.reloadDependentFiles()
+end
+_G.reloadFarmHandScripts = _G.reloadFarmHandDependentFiles
 
 addModEventListener(Farmhand)

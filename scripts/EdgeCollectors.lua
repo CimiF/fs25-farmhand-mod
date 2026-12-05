@@ -255,6 +255,61 @@ function FarmHandEdge.findField(n)
     return nil
 end
 
+local function pointInFieldFarmland(f, x, z)
+    if not finite(x) or not finite(z) then return false end
+    local fieldFarmlandId = nil
+    pcall(function() fieldFarmlandId = f.farmland ~= nil and f.farmland.id or nil end)
+    if fieldFarmlandId == nil then return true end
+    local atId = nil
+    pcall(function() atId = g_farmlandManager:getFarmlandIdAtWorldPosition(x, z) end)
+    return atId ~= nil and atId == fieldFarmlandId
+end
+
+local function averagePoint(points)
+    if type(points) ~= "table" then return nil, nil end
+    local sx, sz, n = 0, 0, 0
+    for _, pt in pairs(points) do
+        local x = type(pt) == "table" and (pt.x or pt.worldX or pt.posX) or nil
+        local z = type(pt) == "table" and (pt.z or pt.worldZ or pt.posZ) or nil
+        if finite(x) and finite(z) then sx, sz, n = sx + x, sz + z, n + 1 end
+    end
+    if n > 0 then return sx / n, sz / n end
+    return nil, nil
+end
+
+local function fieldSamplePoint(f)
+    local fallbackX, fallbackZ = nil, nil
+    if finite(f.posX) and finite(f.posZ) then fallbackX, fallbackZ = f.posX, f.posZ end
+
+    local dims = f.fieldDimensions or f.dimensions or f.vertices or f.points
+    local x, z = averagePoint(dims)
+    if pointInFieldFarmland(f, x, z) then return x, z end
+
+    local poly = f.fieldPolygon or f.polygon
+    x, z = averagePoint(poly)
+    if pointInFieldFarmland(f, x, z) then return x, z end
+
+    local x1, z1 = f.x1, f.z1
+    local x2, z2 = f.x2, f.z2
+    local x3, z3 = f.x3, f.z3
+    local x4, z4 = f.x4, f.z4
+    if finite(x1) and finite(z1) and finite(x2) and finite(z2)
+        and finite(x3) and finite(z3) and finite(x4) and finite(z4) then
+        x, z = (x1 + x2 + x3 + x4) / 4, (z1 + z2 + z3 + z4) / 4
+        if pointInFieldFarmland(f, x, z) then return x, z end
+    end
+
+    return fallbackX, fallbackZ
+end
+
+local function readFieldState(f, x, z)
+    local st = nil
+    if finite(x) and finite(z) then pcall(function() st = f:getFieldState(x, z) end) end
+    if st == nil then pcall(function() st = f:getFieldState() end) end
+    if st == nil then st = f.fieldState end
+    return st
+end
+
 --- What the crop on a field is doing, from the crop's own numbers.
 ---
 --- Same rules as FarmHandCollectors.fieldJson's cropStatus (verified 22 Jul
@@ -286,8 +341,8 @@ end
 FarmHandEdge.cropState = cropState
 
 local function fieldRow(f, needsOn, fm, period, nextPeriod)
-    local st = f.fieldState
-    if st == nil then pcall(function() st = f:getFieldState() end) end
+    local sx, sz = fieldSamplePoint(f)
+    local st = readFieldState(f, sx, sz)
     local p = {}
     local n = fieldNumber(f)
     p[#p + 1] = kv("n", jint(n))
@@ -296,8 +351,8 @@ local function fieldRow(f, needsOn, fm, period, nextPeriod)
     local ha = f.areaHa
     if not finite(ha) then pcall(function() ha = f:getAreaHa() end) end
     p[#p + 1] = kv("ha", jnum(ha))
-    p[#p + 1] = kv("x", jnum(f.posX, "%.1f"))
-    p[#p + 1] = kv("z", jnum(f.posZ, "%.1f"))
+    p[#p + 1] = kv("x", jnum(sx or f.posX, "%.1f"))
+    p[#p + 1] = kv("z", jnum(sz or f.posZ, "%.1f"))
 
     local ft, crop, state, mulchCrop = nil, nil, "fallow", false
     local gs = type(st) == "table" and st.growthState or nil
@@ -308,6 +363,7 @@ local function fieldRow(f, needsOn, fm, period, nextPeriod)
     state, mulchCrop = cropState(ft, gs)
     p[#p + 1] = kv("crop", jstr(crop))
     p[#p + 1] = kv("state", jstr(state))
+    p[#p + 1] = kv("growthStr", jstr(state))
 
     -- growth against the state the crop is ready at (numGrowthStates), for the
     -- growth bar. Only while it grows: a cut or withered state is past the bar.
@@ -1315,6 +1371,7 @@ local function penStatic(pl, cycle)
                     end
                     c.groups[#c.groups + 1] = { head = kv("name", jstr(g.title)) .. "," .. kv("weight", jnum(g.productionWeight, "%.2f")),
                         fills = arr(fills), idxs = idxs }
+               
                 end
             end
         end
@@ -1933,6 +1990,34 @@ end
 
 -- ---------------------------------------------------------------- scheduling
 
+local function beginExternalCollector(kind, farmId)
+    local job = newJob(function(j) return j.line end)
+    addUnit(job, function(j)
+        if kind == "courseplay" then
+            local cp = _G.FarmHandCourseplayCollector
+            local line = cp ~= nil and cp.frame(farmId) or '{"event":"courseplay","active":0,"count":0,"items":[]}'
+            j.line = line
+            return
+        end
+        if kind == "autodrive" then
+            local ad = _G.FarmHandAutodriveCollector
+            local line = ad ~= nil and ad.frame(farmId) or '{"event":"autodrive","active":0,"count":0,"items":[]}'
+            j.line = line
+            return
+        end
+        j.line = '{}'
+    end, nil, nil, kind)
+    return job
+end
+
+function FarmHandEdge.courseplayBegin(farmId)
+    return beginExternalCollector("courseplay", farmId)
+end
+
+function FarmHandEdge.autodriveBegin(farmId)
+    return beginExternalCollector("autodrive", farmId)
+end
+
 -- Cadence per frame, ms of real time. `onChange` frames are built on their
 -- cadence but only SENT when they differ from the last one sent, or once a
 -- minute so a reconnecting widget is never left without them. A frame with
@@ -1941,12 +2026,15 @@ local FRAMES = {
     { name = "settings", every = 10000, onChange = true, begin = FarmHandEdge.settingsBegin, step = FarmHandEdge.stepJob },
     { name = "players",  every = 10000, onChange = true },
     { name = "workers",  every = 2000 },
+    { name = "courseplay", every = 2000, onChange = true },
+    { name = "autodrive", every = 2000, onChange = true },
     { name = "missions", every = 5000, begin = FarmHandEdge.missionsBegin, step = FarmHandEdge.stepJob },
     { name = "fields",   every = 6000 },
     { name = "stations", every = 10000, begin = FarmHandEdge.stationsBegin, step = FarmHandEdge.stepJob },
     { name = "storage",  every = 10000, begin = FarmHandEdge.storageBegin, step = FarmHandEdge.stepJob },
     { name = "sites",    every = 10000, begin = FarmHandEdge.sitesBegin, step = FarmHandEdge.stepJob },
     { name = "weather",  every = 30000 },
+    { name = "livestock", every = 10000, onChange = true },
 }
 local HEARTBEAT_MS = 60000
 
@@ -1966,10 +2054,24 @@ local function reportOnce(key, msg)
 end
 
 local function build(name, farmId, watch, stops)
+    local cp = _G.FarmHandCourseplayCollector
+    local ad = _G.FarmHandAutodriveCollector
+    local lv = _G.FarmHandLivestockCollector
+    if lv == nil then
+        pcall(function()
+            if type(source) == "function" and type(g_currentModDirectory) == "string" then
+                source(g_currentModDirectory .. "livestockCollector.lua")
+                lv = _G.FarmHandLivestockCollector
+            end
+        end)
+    end
     if name == "players" then return FarmHandEdge.players() end
     if name == "workers" then return FarmHandEdge.workers(farmId, watch, stops) end
+    if name == "courseplay" then return cp ~= nil and cp.frame(farmId) or '{"event":"courseplay","active":0,"count":0,"items":[]}' end
+    if name == "autodrive" then return ad ~= nil and ad.frame(farmId) or '{"event":"autodrive","active":0,"count":0,"items":[]}' end
     if name == "fields" then return FarmHandEdge.fields(farmId) end
     if name == "weather" then return FarmHandEdge.weather() end
+    if name == "livestock" then return lv ~= nil and lv.frame(farmId) or '{"event":"livestock","count":0,"animalpens":[]}' end
     return nil
 end
 
@@ -1979,13 +2081,13 @@ local function deliver(f, line, transport)
     if due then
         transport:sendTo("edge", line)
         FarmHandEdge.lastSent[f.name] = line
-        FarmHandEdge.lastSentAt[f.name] = FarmHandEdge.clockMs
     end
 end
 
 --- The cost, once per frame type, for the frame-time check: the bytes, and
 --- the most any single game frame spent on it; for a sliced frame also its
---- slowest unit of each kind.
+--- slowest unit of each kind goes to the log: the next session says
+--- whether a slice overran its budget or one unit was simply that heavy.
 local function measure(name, bytes, maxMs, frames, unitMax)
     if FarmHandEdge.measured[name] then return end
     FarmHandEdge.measured[name] = true

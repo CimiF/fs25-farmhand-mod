@@ -211,6 +211,31 @@ function FarmHandProbe.report(farmId)
         w("%s: %s", name, type(_G[name]))
     end
 
+    section("Courseplay and AutoDrive registries")
+    try("CP/AD globals", function()
+        for name, value in pairs(_G) do
+            if type(name) == "string" and type(value) == "table" then
+                local lower = string.lower(name)
+                if string.find(lower, "courseplay", 1, true) or string.find(lower, "cpmanager", 1, true)
+                    or string.find(lower, "cpcourse", 1, true) or string.find(lower, "autodrive", 1, true)
+                    or string.find(lower, "adtarget", 1, true) or string.find(lower, "admanager", 1, true)
+                    or string.find(lower, "targetmanager", 1, true) or string.find(lower, "mapmanager", 1, true) then
+                    keys("global " .. name, value, 180)
+                end
+            end
+        end
+        local controlled = nil
+        pcall(function() controlled = g_localPlayer ~= nil and g_localPlayer:getCurrentVehicle() or nil end)
+        if controlled == nil then pcall(function() controlled = M.controlledVehicle end) end
+        if controlled ~= nil then
+            keys("controlled vehicle CP/AD keys", controlled, 180, "cp")
+            keys("controlled vehicle AD keys", controlled, 180, "ad")
+            keys("controlled vehicle course keys", controlled, 180, "course")
+            keys("controlled vehicle route keys", controlled, 180, "route")
+            keys("controlled vehicle marker keys", controlled, 180, "marker")
+        end
+    end)
+
     local path = nil
     pcall(function() path = getUserProfileAppPath() .. "modSettings/FS25_Farmhand/probe.txt" end)
     if path ~= nil then
